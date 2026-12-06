@@ -1,12 +1,19 @@
-name: Daily NSE Scan
+name: NSE Bottom Jump Monitor
 
 on:
   schedule:
-    - cron: "0 11 * * 1-5"
+    - cron: "*/15 3-10 * * 1-5"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
 jobs:
-  scan:
+  monitor:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,3 +25,9 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: Save state
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add levels.json alerted.json
+          git diff --cached --quiet || (git commit -m "Update scan state" && git push)
