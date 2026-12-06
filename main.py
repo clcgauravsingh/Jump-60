@@ -1,28 +1,57 @@
-"""Scan NSE stocks (daily data) for the Bottom Jump BUY signal and alert on Telegram.
+"""NSE Bottom Jump monitor.
 
-Usage:
-  python main.py            # scan and send Telegram alerts
-  python main.py --dry-run  # scan and only print results
+Runs every 15 minutes during market hours (GitHub Actions).
+ - Once per day (first run) it rebuilds levels.json: 500-day bottom and the +60% entry level.
+ - Every run it fetches today's high for stocks near their level and alerts on Telegram
+   the first time a stock's high crosses the level. alerted.json stops repeat alerts.
+
+  python main.py            # normal run
+  python main.py --dry-run  # print only, no Telegram, no state saved
 """
 import argparse
 import io
+import json
+import os
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
 import yfinance as yf
 
-from strategy import LOOKBACK, check_last_bar
+from fundamentals import describe, evaluate, get_fundamentals
+from strategy import JUMP_PERCENT, LOOKBACK, build_level, is_trigger
 from telegram_bot import send_message
 
+IST = ZoneInfo("Asia/Kolkata")
 NSE_LIST_URL = "https://archives.nseindia.com/content/equities/EQUITY_L.csv"
+LEVELS_FILE = "levels.json"
+STATE_FILE = "alerted.json"
 CHUNK = 100
-MAX_STALE_DAYS = 5  # ignore stocks whose latest bar is older than this
+# Only watch stocks whose entry level is within 30% of yesterday's close.
+# A stock further below its level cannot realistically cross it today.
+WATCH_RATIO = 1.30
 
 
-def load_symbols() -> list[str]:
-    """Try the official NSE list first; fall back to symbols.txt."""
+def today_ist():
+    return datetime.now(IST).date()
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save_json(path, data):
+    with open(path, "w") as f:
+        json.dump(data, f)
+
+
+def load_symbols():
     try:
         r = requests.get(NSE_LIST_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
         r.raise_for_status()
@@ -38,59 +67,130 @@ def load_symbols() -> list[str]:
             return [s.strip() for s in f if s.strip() and not s.startswith("#")]
 
 
-def scan(symbols: list[str]) -> list[dict]:
-    hits = []
+def download(tickers, period):
+    try:
+        return yf.download(tickers, period=period, interval="1d", group_by="ticker",
+                           threads=True, progress=False, auto_adjust=True)
+    except Exception as exc:
+        print("Download failed:", exc)
+        return None
+
+
+def extract(data, tkr):
+    if data is None or data.empty:
+        return None
+    if isinstance(data.columns, pd.MultiIndex):
+        if tkr not in data.columns.get_level_values(0):
+            return None
+        df = data[tkr]
+    else:
+        df = data
+    df = df.dropna(subset=["Low", "High", "Close"])
+    return None if df.empty else df
+
+
+def build_levels(symbols):
+    today = today_ist()
+    levels = {}
     for i in range(0, len(symbols), CHUNK):
         batch = symbols[i:i + CHUNK]
         tickers = [f"{s}.NS" for s in batch]
-        try:
-            data = yf.download(tickers, period="3y", interval="1d", group_by="ticker",
-                               threads=True, progress=False, auto_adjust=True)
-        except Exception as exc:
-            print("Download failed for batch", i, exc)
-            continue
+        data = download(tickers, "3y")
         for sym, tkr in zip(batch, tickers):
             try:
-                df = data[tkr] if len(tickers) > 1 else data
-                df = df.dropna(subset=["Low", "Close"])
-                if df.empty:
+                df = extract(data, tkr)
+                if df is None:
                     continue
-                if df.index[-1] < pd.Timestamp(datetime.now() - timedelta(days=MAX_STALE_DAYS)):
+                if df.index[-1].date() == today:  # drop today's partial bar
+                    df = df.iloc[:-1]
+                lvl = build_level(df, LOOKBACK, JUMP_PERCENT)
+                if lvl:
+                    levels[sym] = lvl
+            except Exception as exc:
+                print("Skip", sym, exc)
+    print(f"Built levels for {len(levels)} stocks.")
+    return {"built_on": today.isoformat(), "levels": levels}
+
+
+def check(levels, state):
+    today = today_ist()
+    watch = [s for s, l in levels.items() if l["entry_level"] / l["prev_close"] <= WATCH_RATIO]
+    print(f"Watching {len(watch)} stocks near their level.")
+    hits = []
+    for i in range(0, len(watch), CHUNK):
+        batch = watch[i:i + CHUNK]
+        tickers = [f"{s}.NS" for s in batch]
+        data = download(tickers, "5d")
+        for sym, tkr in zip(batch, tickers):
+            try:
+                if sym in state["symbols"]:
                     continue
-                sig = check_last_bar(df, lookback=LOOKBACK)
-                if sig:
-                    sig["symbol"] = sym
-                    hits.append(sig)
+                df = extract(data, tkr)
+                if df is None or df.index[-1].date() != today:
+                    continue  # no bar for today (holiday / not traded yet)
+                high = float(df["High"].iloc[-1])
+                lvl = levels[sym]
+                if is_trigger(lvl, high):
+                    hits.append({"symbol": sym, "high": high,
+                                 "last": float(df["Close"].iloc[-1]), **lvl})
             except Exception as exc:
                 print("Skip", sym, exc)
     return hits
 
 
-def format_alert(sig: dict) -> str:
-    return (
-        f"BUY: {sig['symbol']}\n"
-        f"Date: {sig['date']:%d-%b-%Y}\n"
-        f"Day high: {sig['high']:.2f}\n"
-        f"Last price: {sig['close']:.2f}\n"
-        f"Bottom (500-day low): {sig['bottom']:.2f}\n"
-        f"Entry level (+60%): {sig['entry_level']:.2f}\n"
-        f"Initial SL: {sig['stop_loss']:.2f}\n"
-        f"Trailing SL = max(entry level, peak high - bottom)"
-    )
+def format_alert(h, f=None, verdict=True, why=""):
+    lines = [
+        f"BUY TRIGGER: {h['symbol']}",
+        f"Crossed +{JUMP_PERCENT:.0f}% level: {h['entry_level']:.2f}",
+        f"Day high so far: {h['high']:.2f}",
+        f"Last price: {h['last']:.2f}",
+        f"Bottom (500-day low): {h['bottom']:.2f}",
+        f"Initial SL: {h['entry_level']:.2f}",
+        "Trailing SL = max(entry level, peak high - bottom)",
+    ]
+    if f is not None:
+        details = describe(f)
+        if details:
+            lines.append(details)
+        if verdict is None:
+            lines.append(f"Note: filter could not be checked ({why})")
+    lines.append("(Yahoo data can be ~15 min delayed)")
+    return "\n".join(lines)
 
 
-def main() -> int:
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    today = today_ist().isoformat()
 
-    hits = scan(load_symbols())
-    print(f"{len(hits)} BUY signal(s) found.")
-    for sig in hits:
-        msg = format_alert(sig)
-        print(msg, "\n")
+    levels_data = load_json(LEVELS_FILE, {})
+    if levels_data.get("built_on") != today:
+        levels_data = build_levels(load_symbols())
         if not args.dry_run:
-            send_message(msg)
+            save_json(LEVELS_FILE, levels_data)
+
+    state = load_json(STATE_FILE, {})
+    if state.get("date") != today:
+        state = {"date": today, "symbols": []}
+
+    hits = check(levels_data["levels"], state)
+    print(f"{len(hits)} new trigger(s).")
+    for h in hits:
+        f = get_fundamentals(h["symbol"])
+        verdict, why = evaluate(f)
+        if verdict is False:
+            print(f"Skipped {h['symbol']}: {why}")
+        else:
+            msg = format_alert(h, f, verdict, why)
+            print(msg, "\n")
+            if not args.dry_run:
+                send_message(msg)
+        if not args.dry_run:
+            state["symbols"].append(h["symbol"])  # do not re-check this stock today
+
+    if not args.dry_run:
+        save_json(STATE_FILE, state)
     return 0
 
 
