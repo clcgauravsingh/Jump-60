@@ -70,7 +70,8 @@ def format_alert(sig: dict) -> str:
     return (
         f"BUY: {sig['symbol']}\n"
         f"Date: {sig['date']:%d-%b-%Y}\n"
-        f"Entry price (close): {sig['close']:.2f}\n"
+        f"Day high: {sig['high']:.2f}\n"
+        f"Last price: {sig['close']:.2f}\n"
         f"Bottom (500-day low): {sig['bottom']:.2f}\n"
         f"Entry level (+60%): {sig['entry_level']:.2f}\n"
         f"Initial SL: {sig['stop_loss']:.2f}\n"
