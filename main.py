@@ -13,7 +13,7 @@ import io
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, time as dtime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -34,8 +34,27 @@ CHUNK = 100
 WATCH_RATIO = 1.30
 
 
+def now_ist():
+    return datetime.now(IST)
+
+
 def today_ist():
-    return datetime.now(IST).date()
+    return now_ist().date()
+
+
+SUMMARY_AFTER = dtime(15, 40)  # IST: send the daily summary on the first run after this
+
+
+def new_state(today):
+    return {"date": today, "symbols": [], "alerted": [], "skipped": [],
+            "traded": False, "summary_sent": False}
+
+
+def ensure_state_keys(state):
+    for k, v in new_state(state.get("date", "")).items():
+        if k != "date":
+            state.setdefault(k, v)
+    return state
 
 
 def load_json(path, default):
@@ -128,6 +147,7 @@ def check(levels, state):
                 df = extract(data, tkr)
                 if df is None or df.index[-1].date() != today:
                     continue  # no bar for today (holiday / not traded yet)
+                state["traded"] = True
                 high = float(df["High"].iloc[-1])
                 lvl = levels[sym]
                 if is_trigger(lvl, high):
@@ -158,6 +178,35 @@ def format_alert(h, f=None, verdict=True, why=""):
     return "\n".join(lines)
 
 
+def build_summary(state):
+    alerted = state["alerted"]
+    skipped = state["skipped"]
+    recorded = {a["symbol"] for a in alerted} | {k["symbol"] for k in skipped}
+    unknown = [x for x in state["symbols"] if x not in recorded]
+    total = len(alerted) + len(skipped) + len(unknown)
+    d = datetime.strptime(state["date"], "%Y-%m-%d")
+    lines = [f"NSE Bottom Jump summary - {d:%d-%b-%Y}"]
+    if total == 0:
+        lines.append(f"No stock crossed the +{JUMP_PERCENT:.0f}% level today.")
+        return "\n".join(lines)
+    lines.append(f"Triggers today: {total} | Alerted: {len(alerted)} | Filtered out: {len(skipped)}")
+    if alerted:
+        lines.append("")
+        lines.append("Alerted:")
+        for a in alerted:
+            note = f" ({a['note']})" if a.get("note") else ""
+            lines.append(f"- {a['symbol']}{note}")
+    if skipped:
+        lines.append("")
+        lines.append("Filtered out:")
+        for k in skipped:
+            lines.append(f"- {k['symbol']}: {k['reason']}")
+    if unknown:
+        lines.append("")
+        lines.append("Triggered earlier (details not recorded): " + ", ".join(unknown))
+    return "\n".join(lines)[:4000]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
@@ -172,7 +221,8 @@ def main():
 
     state = load_json(STATE_FILE, {})
     if state.get("date") != today:
-        state = {"date": today, "symbols": []}
+        state = new_state(today)
+    ensure_state_keys(state)
 
     hits = check(levels_data["levels"], state)
     print(f"{len(hits)} new trigger(s).")
@@ -181,13 +231,21 @@ def main():
         verdict, why = evaluate(f)
         if verdict is False:
             print(f"Skipped {h['symbol']}: {why}")
+            state["skipped"].append({"symbol": h["symbol"], "reason": why})
         else:
             msg = format_alert(h, f, verdict, why)
             print(msg, "\n")
+            note = "filter could not be checked" if verdict is None else ""
+            state["alerted"].append({"symbol": h["symbol"], "note": note})
             if not args.dry_run:
                 send_message(msg)
         if not args.dry_run:
             state["symbols"].append(h["symbol"])  # do not re-check this stock today
+
+    if (not args.dry_run and state["traded"] and not state["summary_sent"]
+            and now_ist().time() >= SUMMARY_AFTER):
+        if send_message(build_summary(state)):
+            state["summary_sent"] = True
 
     if not args.dry_run:
         save_json(STATE_FILE, state)

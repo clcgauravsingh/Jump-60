@@ -80,9 +80,36 @@ import os
 for p in (main.LEVELS_FILE, main.STATE_FILE):
     if os.path.exists(p): os.remove(p)
 sys.argv = ["main.py"]
+main.now_ist = lambda: datetime.now(main.IST).replace(hour=11, minute=0)
 main.main()
 assert len(sent) == 1 and "BIG" in sent[0] and "Market cap: 9,000 Cr" in sent[0], sent
 print(sent[0])
 sent.clear(); main.main()                      # second run same day: nothing new
 assert sent == []
 print("filter tests passed")
+
+
+# ---- daily summary tests ----
+sent.clear()
+main.now_ist = lambda: datetime.now(main.IST).replace(hour=16, minute=0)
+main.main()                                    # first run after close: summary goes out
+assert len(sent) == 1, sent
+assert "Alerted:" in sent[0] and "- BIG" in sent[0], sent[0]
+assert "Filtered out:" in sent[0] and "SMALL: market cap 500 Cr is below 2000 Cr" in sent[0], sent[0]
+print(sent[0])
+sent.clear(); main.main()                      # summary is sent only once
+assert sent == []
+
+# legacy state (no alerted/skipped lists) and a no-trigger day
+legacy = main.ensure_state_keys({"date": "2026-12-07", "symbols": ["OLD1"]})
+assert "OLD1" in main.build_summary(legacy)
+empty = main.new_state("2026-12-07")
+assert "No stock crossed" in main.build_summary(empty)
+
+# holiday: no bar for today -> traded stays False -> no summary
+main.download = lambda tickers, period: pd.concat({t: hist.tail(5) for t in tickers}, axis=1)
+for p in (main.LEVELS_FILE, main.STATE_FILE):
+    if os.path.exists(p): os.remove(p)
+sent.clear(); main.main()
+assert sent == [], sent
+print("summary tests passed")
