@@ -1,1 +1,1 @@
-{"date": "2026-12-18", "symbols": [], "alerted": [], "skipped": [], "traded": true, "summary_sent": true}
+{"date": "2026-12-21", "symbols": ["HYBRIDFIN"], "alerted": [], "skipped": [{"symbol": "HYBRIDFIN", "reason": "market cap 48 Cr is below 2000 Cr"}], "traded": true, "summary_sent": false}
