@@ -1,1 +1,1 @@
-{"date": "2026-12-22", "symbols": ["HTMEDIA", "STOVEKRAFT"], "alerted": [{"symbol": "STOVEKRAFT", "note": ""}], "skipped": [{"symbol": "HTMEDIA", "reason": "market cap 563 Cr is below 2000 Cr"}], "traded": true, "summary_sent": false}
+{"date": "2026-12-22", "symbols": ["HTMEDIA", "STOVEKRAFT", "HARSHA"], "alerted": [{"symbol": "STOVEKRAFT", "note": ""}, {"symbol": "HARSHA", "note": ""}], "skipped": [{"symbol": "HTMEDIA", "reason": "market cap 563 Cr is below 2000 Cr"}], "traded": true, "summary_sent": false}
