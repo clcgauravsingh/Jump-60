@@ -1,1 +1,1 @@
-{"date": "2026-12-23", "symbols": [], "alerted": [], "skipped": [], "traded": true, "summary_sent": false}
+{"date": "2026-12-23", "symbols": ["HARSHA", "KIRLPNU", "OFSS", "PRESTIGE", "SPECIALITY", "TIPSMUSIC"], "alerted": [{"symbol": "HARSHA", "note": ""}, {"symbol": "KIRLPNU", "note": ""}, {"symbol": "OFSS", "note": ""}, {"symbol": "TIPSMUSIC", "note": ""}], "skipped": [{"symbol": "PRESTIGE", "reason": "latest result is not positive and not recent"}, {"symbol": "SPECIALITY", "reason": "market cap 622 Cr is below 2000 Cr"}], "traded": true, "summary_sent": false}
